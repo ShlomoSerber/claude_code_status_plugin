@@ -6,7 +6,7 @@ Start with `README.md`. Update it when behaviour changes.
 
 | Thing | Where / value |
 |---|---|
-| Purpose | `scripts/statusline.sh`: Claude Code status line with model, 5 hour / Weekly / per-model limits and context size. Split out of the retired `claude_code_handoff_plugin` (handoff skill, hooks and `claude` wrapper removed). |
+| Purpose | `scripts/statusline.sh`: Claude Code status line with model, 5 hour / Weekly / per-model limits and context size. |
 | Install | Not a plugin component: `statusLine` cannot come from a plugin and `${CLAUDE_PLUGIN_ROOT}` does not expand there. `~/.claude/settings.json` `statusLine.command` points at the script by absolute repo path, so edits apply on the next status line refresh. No version bump, no reinstall. |
 | Cache | `~/.cache/claude-status/usage.json`, refreshed by a detached fetch of `/api/oauth/usage` at most every 5 min. The status line itself never touches the network. |
 | Remote | `git@github.com:ShlomoSerber/claude_code_status_plugin.git`, branch `main`. |
