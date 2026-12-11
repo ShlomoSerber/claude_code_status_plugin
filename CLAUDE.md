@@ -1,31 +1,23 @@
-# claude_code_handoff_plugin — harness notes
+# claude_code_status_plugin — harness notes
 
-Start here: `README.md` (what it does, layout), `DESIGN.md` (why each choice was made, with sources), then the component the task touches. Update `DESIGN.md` when a design decision changes and `README.md` when behaviour changes. If a handoff exists for this directory (the SessionStart hook prints its path), read it when the user asks.
+Start with `README.md`. Update it when behaviour changes.
 
 ## Facts a new session needs
 
 | Thing | Where / value |
 |---|---|
-| Purpose | `/handoff [-i "instructions"] [-p "next prompt"]` writes a compressed AI-only state note, then the session restarts in the same terminal: the `Stop` hook ends the process, the `claude` shell function (`scripts/claude-wrapper.sh`, sourced from `~/.bashrc`) starts a fresh one with the `-p` prompt as its first message, and the `SessionStart` hook loads the note. Goal: keep sessions small. |
-| Skill | `skills/handoff/SKILL.md`, `/handoff`: note + `<handoff dir>/request-<session id>` (prompt, maybe empty) as the last tool call. The model parses `-i`/`-p` from `$ARGUMENTS`. `disable-model-invocation: true`. Runs in the main conversation on the session model: no `model:`, no `context: fork`. Includes `skills/_shared/FORMAT.md` via `` !`cat "${CLAUDE_PLUGIN_ROOT}/skills/_shared/FORMAT.md"` ``; edit the format there. Renamed from `/handoff-clear` in 0.6.0 on user request. |
-| Status line | `scripts/statusline.sh`, referenced by absolute repo path from `~/.claude/settings.json` `statusLine` (not a plugin component, no cache copy, no version bump needed). Prints `<model> · 5 hour <n>% · Weekly <n>% · <per-model> <n>% · <used>/<window> <pct>%`, red + `/handoff` hint past 150k (`HANDOFF_WARN_TOKENS`). Usage comes from the last main-thread reply in `transcript_path`; `current_usage` is only the fallback (null/stale around `/clear`). Per-model limit (and the 5 hour/Weekly fallback before the first reply, when `rate_limits` is absent) comes from `/api/oauth/usage` via a detached fetch cached 5 min in `~/.cache/claude-handoff/usage.json` (DESIGN.md §7); the status line itself never touches the network. |
-| Restart, not /clear | Nothing can run `/clear` for the user (docs, binary, socket `skipSlashCommands`, Wayland; DESIGN.md §6). Do not try again. The restart is a new process: `scripts/stop.sh` SIGTERMs `$CLAUDE_PID` 0.5 s after the turn, only if its parent is `$CLAUDE_HANDOFF_SHELL`; the shell function relaunches at once (no pause, user request) with `--permission-mode` from the hook input. No messaging socket (removed 0.5.0: messages are labeled as another session's). Without the function: fallback to `/clear` + `dale` via `pending-prompt.txt` (< 2 h, never on `resume`). |
-| Hooks | `hooks/hooks.json`: `SessionStart` (`startup|resume|clear`) → `scripts/session-start.sh`: note body only right after `/handoff` (one-shot `CLAUDE_HANDOFF_LOAD` file on `startup`, or `pending-prompt.txt` on `clear`), else ONE pointer line. `Stop` → `scripts/stop.sh`: no-op unless `request-<session id>` exists (< 10 min). |
-| Storage | `~/.claude/projects/<encoded-cwd>/handoff/latest.md` + `<YYYYmmdd-HHMMSS>.md` (keep 10) + `request-<sid>` / `pending-prompt.txt` (transient). The dir is the one holding the session transcript: `scripts/handoff-paths.sh <cwd> <session id>` in the skill, `dirname transcript_path` in hooks. Never derive it from the Bash cwd: that broke 0.5.0 when a session `cd`'d into a subdir. |
-| Install | Local directory marketplace `handoff` → plugin `handoff@handoff`, user scope. Claude Code copies the plugin to `~/.claude/plugins/cache/handoff/handoff/<version>/`. Repo edits do NOT apply until `version` in `.claude-plugin/plugin.json` is bumped, then: `claude plugin marketplace update handoff && claude plugin update handoff@handoff`, then restart Claude Code. |
-| Remote | `git@github.com:ShlomoSerber/claude_code_handoff_plugin.git`, branch `main`. Public install: `/plugin marketplace add ShlomoSerber/claude_code_handoff_plugin` then `/plugin install handoff@handoff`. |
-| Sibling plugins | `../claude_code_clear_language_plugin`, `../claude_code_archive_plugin`, `../vm-tunnels/plugin` follow the same layout (`.claude-plugin/plugin.json` + `marketplace.json`, `hooks/hooks.json`, `scripts/`). Match them. |
-| Testing | Drive the wrapper in a pty: python `pty.fork` running `bash --norc -c 'source scripts/claude-wrapper.sh; claude'`, a `claude` shim first in PATH that adds `--plugin-dir <repo> --settings '{"enabledPlugins":{"handoff@handoff":false}}' --model haiku`, then send `/handoff -p "…"` and grep the screen for `[handoff] fresh session`; check both transcripts. Haiku sometimes answers `-p` instead of running the skill; use Sonnet for the `/clear` fallback. Trust dialog defaults to "No, exit": send Down + Enter. Strip every `CLAUDE*` env var when launching from inside Claude Code. Clean up the scratch dir's `~/.claude/projects/...` afterwards. |
+| Purpose | `scripts/statusline.sh`: Claude Code status line with model, 5 hour / Weekly / per-model limits and context size. Split out of the retired `claude_code_handoff_plugin` (handoff skill, hooks and `claude` wrapper removed). |
+| Install | Not a plugin component: `statusLine` cannot come from a plugin and `${CLAUDE_PLUGIN_ROOT}` does not expand there. `~/.claude/settings.json` `statusLine.command` points at the script by absolute repo path, so edits apply on the next status line refresh. No version bump, no reinstall. |
+| Cache | `~/.cache/claude-status/usage.json`, refreshed by a detached fetch of `/api/oauth/usage` at most every 5 min. The status line itself never touches the network. |
+| Consumers | `../claude_code_roadmap_plugin/bin/roadmap` (`handoff_usage()`) reads this cache as its last-resort usage source, still at the old path `~/.cache/claude-handoff/usage.json` until roadmap is updated. Keep the JSON shape (`five_hour`, `seven_day`, `scoped[]` with `percent`, `resets_at`, `name`) stable. |
+| Remote | `git@github.com:ShlomoSerber/claude_code_status_plugin.git`, branch `main`. |
+| Testing | Pipe a status JSON into the script: `echo '{"model":{"display_name":"X"},"context_window":{"context_window_size":1000000,"current_usage":{"input_tokens":42000}}}' \| scripts/statusline.sh`. |
 
 ## Invariants
 
-1. **The handoff body never enters context unprompted.** Only right after the user's own `/handoff` (one-shot channels), otherwise pointer only, on request only. A stale handoff must not be able to hijack an unrelated session. Do not move storage into `…/memory/MEMORY.md` (auto-loaded).
-2. **Same model, in-context.** A `model:` override without fork invalidates the cache and re-reads the whole history uncached; a fork has no history. Both cost more and lose fidelity (DESIGN.md §1).
-3. **Verbatim, never cut:** `CONSTRAINTS`, `LAST_REQUEST`, `REJECTED`, `NEXT`. Summaries measurably drop constraints (ConstraintRot, DESIGN.md §2). Cut `FILES`/`STATE` detail first.
-4. **Terse markdown, standard words.** No JSON/YAML, no invented abbreviations (BPE makes them longer), `path:line` instead of code. 300-800 words, cap 1200.
-5. **Hooks are fast and never fail the session.** `set -uo pipefail`, `exit 0` on every path, timeout 5 s, no network.
-6. **Nothing project- or company-specific in the plugin text.** Everything comes from cwd, stdin JSON and the conversation.
+1. **Fast and never fails.** Runs on every UI update: `set -uo pipefail`, `exit 0` on every path, no network in the foreground.
+2. **Nothing project- or company-specific.** Everything comes from stdin JSON, the transcript and the cache.
 
 ## Conventions
 
-Bash scripts with `set -euo pipefail` (hooks: `-uo`, see invariant 5); python3 only for JSON parsing on stdin; docs in English, terse; user writes in Spanish (es-AR, voseo) and prefers autonomy: do the work, ask only before destructive or outward-facing actions. Commit and push only when asked.
+Bash with python3 for JSON; docs in English, terse; user writes in Spanish (es-AR, voseo) and prefers autonomy: do the work, ask only before destructive or outward-facing actions. Commit and push only when asked.
